@@ -1,7 +1,8 @@
+let writable=false;
 function exportActivity(n,empty=false){const i=n.querySelector(':scope > .pair-row .inline-project-title');const c=rowChoices.get(n.dataset.key);return i?.value.trim()? [i.value.trim(),...(c?.tipos||[]),...(c?.evaluaciones||[]).map(e=>'E'+e)].join(' · '):(empty?'':'—')}
 let overview=false,tree=[];const tipo=new Set(),evaluation=new Set(),rowChoices=new Map();
 function syncStatus(message){document.querySelector('#sync').textContent=message;}
-async function api(payload){const r=await fetch('api.php',{cache:'no-store',...(payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{})});const raw=await r.text();let result;try{result=JSON.parse(raw)}catch{throw Error('HTTP '+r.status+': respuesta PHP no válida: '+raw.slice(0,200))}if(!r.ok||!result.ok)throw Error(result.error||('HTTP '+r.status));return result;}
+async function api(payload){const r=await fetch('api.php',{cache:'no-store',signal:AbortSignal.timeout(60000),...(payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{})});const raw=await r.text();let result;try{result=JSON.parse(raw)}catch{throw Error('HTTP '+r.status+': respuesta PHP no válida: '+raw.slice(0,200))}if(!r.ok||!result.ok)throw Error(result.error||('HTTP '+r.status));return result;}
 
 const kindLabel=()=>tipo.size?[...tipo].join(' / '):'Actividades';
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
@@ -13,23 +14,31 @@ function render(){
  function rows(nodes,parent,depth=0,path=[]){for(const n of nodes){
  const section=el('section','pair-node depth-'+depth);section.dataset.key=n.key;section.dataset.level=depth;section.dataset.hasDate=n.date?'1':'0';section.dataset.search=[...path,n.title].join(' ').toLowerCase();
  for(const [k,v] of Object.entries({hue:n.hue,sat:Math.max(42,64-depth*3)+'%',light:Math.min(92,78+depth*3)+'%',depth}))section.style.setProperty('--'+k,v);
- const row=el('div','pair-row'),cell=el('div','curriculum-cell'),toggle=el('button','toggle'+(n.children.length?'':' empty'),n.children.length?'▾':'•'),copy=el('div','cell-copy'),link=el('a','folder-link',n.title);link.href=n.url;copy.append(el('span','level-label','NIVEL '+(depth+1)),link);cell.append(toggle,copy);
- const date=el('div','date-cell',n.date||'—'),project=el('div','project-cell'),input=el('input','inline-project-title');input.type='text';input.dataset.key=n.key;const c=rowChoices.get(n.key)||{titulo:'',tipos:[],evaluaciones:[]};input.value=c.titulo;input.placeholder='Escribe la actividad…';input.setAttribute('aria-label','Actividad para '+n.title);const controls=el('div','row-controls');
- for(const [field,choices] of [['tipos',[['ejercicios','Ejercicio'],['proyectos','Proyecto']]],['evaluaciones',[[1,'1'],[2,'2'],[3,'3']]]]){const group=el('div','pills row-pills');for(const [v,label] of choices){const b=el('label','chip');const check=el('input');check.type='checkbox';check.dataset.field=field;check.value=v;check.checked=c[field].includes(v);b.append(check,el('span','',label));group.append(b)}controls.append(group)}
+ const row=el('div','pair-row'),cell=el('div','curriculum-cell'),toggle=el('button','toggle'+(n.children.length?'':' empty'),n.children.length?'▾':'•'),copy=el('div','cell-copy'),link=el('a','folder-link',n.title);if(writable && n.url && n.url.startsWith('./'))link.href=n.url;else link.setAttribute('aria-disabled','true');copy.append(el('span','level-label','NIVEL '+(depth+1)),link);cell.append(toggle,copy);
+ const date=el('div','date-cell',n.date||'—'),project=el('div','project-cell'),input=el('input','inline-project-title');input.type='text';input.readOnly=!writable;input.dataset.key=n.key;const c=rowChoices.get(n.key)||{titulo:'',tipos:[],evaluaciones:[]};input.value=c.titulo;input.placeholder='Escribe la actividad…';input.setAttribute('aria-label','Actividad para '+n.title);const controls=el('div','row-controls');
+ for(const [field,choices] of [['tipos',[['ejercicios','Ejercicio'],['proyectos','Proyecto']]],['evaluaciones',[[1,'1'],[2,'2'],[3,'3']]]]){const group=el('div','pills row-pills');for(const [v,label] of choices){const b=el('label','chip');const check=el('input');check.type='checkbox';check.disabled=!writable;check.dataset.field=field;check.value=v;check.checked=c[field].includes(v);b.append(check,el('span','',label));group.append(b)}controls.append(group)}
  project.append(input,controls,el('span','save-state'));row.append(cell,date,project);section.append(row);parent.append(section);
  if(n.children.length){const children=el('div','pair-children');section.append(children);rows(n.children,children,depth+1,[...path,n.title])}
  }} rows(tree,root);
  document.querySelector('.topbar h1').textContent='Currículo ↔ Actividades';document.querySelector('.column-heads>div:last-child').textContent='ACTIVIDADES ASOCIADAS';
 }
-async function boot(){try{await api();const j=await fetch('data.json',{cache:'no-store'});if(!j.ok)throw Error('JSON');const data=await j.json();tree=data.tree;for(const c of data.chips||[])rowChoices.set(c.node_key,c);render();init();for(const b of document.querySelectorAll('.selectors input[type=checkbox]'))b.addEventListener('change',()=>{const set=b.closest('#kind')?tipo:evaluation;const v=b.closest('#kind')?b.value:Number(b.value);b.checked?set.add(v):set.delete(v);if(overview)renderOverview();});}catch(e){document.querySelector('#map').textContent='No se pudo cargar el currículo: '+e.message;}}
+async function boot(){
+ let data=null,reason='';
+ try{const j=await fetch('data.json',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(j.ok){const d=await j.json();if(Array.isArray(d.tree)&&Array.isArray(d.chips))data=d;}}catch(e){reason=e.message;}
+ if(location.protocol!=='file:')try{const result=await api();if(result.writable!==true||!Array.isArray(result.snapshot?.tree)||!Array.isArray(result.snapshot?.chips))throw Error('API incompatible');data=result.snapshot;writable=true;}catch(e){reason=e.message;}
+ if(!data){document.querySelector('#map').textContent='No hay un JSON válido disponible. '+(location.protocol==='file:'?'Abre la carpeta mediante un servidor HTTP local.':reason);syncStatus('Sin datos');return;}
+ tree=data.tree;for(const c of data.chips)rowChoices.set(c.node_key,c);
+ document.body.classList.toggle('readonly-mode',!writable);document.querySelector('#mode').textContent=writable?'Lectura y escritura':'Solo lectura';document.querySelector('#mode').title=writable?'SQLite y JSON disponibles':reason;syncStatus(data.generated_at?'Datos: '+new Date(data.generated_at).toLocaleString('es-ES'):'');
+ render();init();for(const b of document.querySelectorAll('.selectors input[type=checkbox]'))b.addEventListener('change',()=>{const set=b.closest('#kind')?tipo:evaluation;const v=b.closest('#kind')?b.value:Number(b.value);b.checked?set.add(v):set.delete(v);if(overview)renderOverview();});
+}
 let applyView=()=>{};
 function init(){
 const map = document.querySelector('#map');
 const STORAGE_KEY = 'jocarsa-project-map-collapsed-v1';
-let collapsed = new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'));
+let collapsed=new Set();try{collapsed=new Set(JSON.parse(localStorage.getItem(STORAGE_KEY)||'[]'));}catch{}
 
 function rememberCollapse(){
-  localStorage.setItem(STORAGE_KEY, JSON.stringify([...collapsed]));
+  try{localStorage.setItem(STORAGE_KEY, JSON.stringify([...collapsed]));}catch{}
 }
 function applyCollapse(){
   document.querySelectorAll('.pair-node').forEach(node => {
@@ -52,7 +61,7 @@ map.addEventListener('click', e => {
 let queue=Promise.resolve();
  document.querySelector('#overview-toggle').onclick=async()=>{await queue;overview=!overview;document.body.classList.toggle('overview-mode',overview);document.body.classList.remove('mindmap-mode');document.querySelector('#mindmap-toggle').textContent='Mapa mental';document.querySelector('#mindmap-toggle').setAttribute('aria-pressed','false');document.querySelector('#evaluation-overview').hidden=!overview;document.querySelector('#overview-toggle').textContent=overview?'Volver al currículo':'Resumen de evaluación';render();if(!overview)applyView();};
 const pending=new Map();
-function saveTitle(input){const key=input.dataset.key,cell=input.closest('.project-cell'),c={node_key:key,titulo:input.value,tipos:[...cell.querySelectorAll('[data-field=tipos]:checked')].map(x=>x.value),evaluaciones:[...cell.querySelectorAll('[data-field=evaluaciones]:checked')].map(x=>Number(x.value))};const prev=rowChoices.get(key);if(prev&&JSON.stringify([prev.titulo,prev.tipos,prev.evaluaciones])===JSON.stringify([c.titulo,c.tipos,c.evaluaciones])&&!pending.has(key))return;rowChoices.set(key,c);pending.set(key,c);const state=cell.querySelector('.save-state');state.textContent='guardando…';queue=queue.then(async()=>{try{await api(c);if(pending.get(key)===c){pending.delete(key);state.textContent='guardado';syncStatus('Guardado en SQLite y JSON');}}catch(e){state.textContent='error al guardar';syncStatus(e.message);}});}
+function saveTitle(input){if(!writable)return;const key=input.dataset.key,cell=input.closest('.project-cell'),c={node_key:key,titulo:input.value,tipos:[...cell.querySelectorAll('[data-field=tipos]:checked')].map(x=>x.value),evaluaciones:[...cell.querySelectorAll('[data-field=evaluaciones]:checked')].map(x=>Number(x.value))};const prev=rowChoices.get(key);if(prev&&JSON.stringify([prev.titulo,prev.tipos,prev.evaluaciones])===JSON.stringify([c.titulo,c.tipos,c.evaluaciones])&&!pending.has(key))return;rowChoices.set(key,c);pending.set(key,c);const state=cell.querySelector('.save-state');state.textContent='guardando…';queue=queue.then(async()=>{try{await api(c);if(pending.get(key)===c){pending.delete(key);state.textContent='guardado';syncStatus('Guardado en SQLite y JSON');}}catch(e){state.textContent='error al guardar';syncStatus(e.message);}});}
 map.addEventListener('change',e=>{if(e.target.matches('.row-pills input'))saveTitle(e.target.closest('.project-cell').querySelector('.inline-project-title'));});
 map.addEventListener('input',e=>{if(e.target.matches('.inline-project-title'))saveTitle(e.target)});
 map.addEventListener('focusout',e=>{if(e.target.matches('.inline-project-title'))saveTitle(e.target)});
